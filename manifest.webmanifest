@@ -1,0 +1,1 @@
+{ "name": "P&L Hub Scanner", "short_name": "Scanner", "start_url": "./", "display": "standalone", "background_color": "#0f172a", "theme_color": "#0f172a", "icons": [{ "src": "icon-128.png", "sizes": "128x128", "type": "image/png" }] }

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon-128.png">
+  <title>P&amp;L Hub Scanner</title>
+  <link rel="stylesheet" href="scanner.css">
+</head>
+<body>
+  <header class="top">
+    <b>📷 Parcel Scanner</b>
+    <span id="totals" class="totals"></span>
+    <button id="gear" class="icon" aria-label="Settings">⚙</button>
+  </header>
+
+  <main>
+    <section id="setup" class="card" hidden>
+      <h2>Pehli baar setup</h2>
+      <p class="muted">Extension ki Settings → Stock mein "Phone setup link copy karein" dabayein aur wo link yahan kholein — ya neeche link aur key haath se daalein.</p>
+      <label for="cfgUrl">Apps Script web app link (…/exec)</label>
+      <input id="cfgUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://script.google.com/macros/s/…/exec">
+      <label for="cfgKey">Secret key</label>
+      <input id="cfgKey" type="password" autocomplete="off" autocapitalize="off" spellcheck="false">
+      <div class="row"><button id="cfgSave" class="btn primary">Save &amp; test</button><button id="cfgClear" class="btn ghost" hidden>Phone se hata dein</button></div>
+      <p id="cfgMsg" class="msg" role="status"></p>
+    </section>
+
+    <section id="scanUi" hidden>
+      <div class="modes" role="group" aria-label="Scan type">
+        <button id="mHand" class="mode hand on">🚚 Hand Deliver<small>Rider ko diya → Stock Out</small></button>
+        <button id="mReturn" class="mode ret">↩ 2nd Return<small>Wapas aaya → Return In</small></button>
+      </div>
+
+      <div class="card">
+        <div id="reader" class="reader"></div>
+        <div class="row">
+          <button id="camBtn" class="btn primary wide">📷 Camera shuru karein</button>
+        </div>
+        <p id="camMsg" class="muted small"></p>
+        <div class="row">
+          <input id="manual" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Ya CN / tracking yahan likhein" aria-label="Tracking">
+          <button id="manualGo" class="btn">Add</button>
+        </div>
+      </div>
+
+      <section id="result" class="card result" hidden role="status" aria-live="polite"></section>
+      <p id="queueMsg" class="msg warn" hidden></p>
+
+      <section class="card">
+        <div class="row between"><h3>Aaj ke scans</h3><button id="refresh" class="btn ghost sm">⟳</button></div>
+        <p id="listMsg" class="muted small"></p>
+        <ul id="history" class="history"></ul>
+      </section>
+    </section>
+  </main>
+
+  <script src="lib/html5-qrcode.min.js"></script>
+  <script type="module" src="scanner.js"></script>
+</body>
+</html>
