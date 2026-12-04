@@ -41,7 +41,9 @@
         <div class="row">
           <button id="camBtn" class="btn primary wide">📷 Camera shuru karein</button>
         </div>
-        <p id="camMsg" class="muted small"></p>
+        <div class="row"><button id="photoBtn" class="btn wide">📸 Photo kheench kar scan karein</button><input id="photoIn" type="file" accept="image/*" capture="environment" hidden></div>
+        <p id="camMsg" class="msg warn small"></p>
+        <div id="photoReader" hidden></div>
         <div class="row">
           <input id="manual" type="text" inputmode="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Ya CN / tracking yahan likhein" aria-label="Tracking">
           <button id="manualGo" class="btn">Add</button>

@@ -126,17 +126,45 @@ async function loadList() {
 }
 
 // ---------- camera ----------
+const IN_APP = /(FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|Telegram|MicroMessenger|TikTok|GSA\/|; wv\))/i.test(navigator.userAgent || '');
+export function cameraError(e) {
+  const n = String(e?.name || e || ''), t = String(e?.message || e || '');
+  if (!window.isSecureContext) return 'Ye page https par nahi khula, is liye camera band hai. Link `https://` se shuru hona chahiye.';
+  if (/NotAllowed|Permission|denied/i.test(n + t)) return 'Camera ki permission band hai. Chrome me address bar ke bagal ka 🔒 / ⓘ dabayein → Permissions → Camera → Allow, phir page refresh karein. (iPhone: Settings → Safari → Camera → Allow.)';
+  if (/NotFound|DevicesNotFound|Requested device not found/i.test(n + t)) return 'Is phone me camera nahi mila.';
+  if (/NotReadable|TrackStart|AbortError|in use/i.test(n + t)) return 'Camera kisi aur app me khula hai. Doosri app band karke dobara koshish karein.';
+  return 'Camera nahi khul saka (' + (t || n || 'pata nahi') + '). Niche "Photo kheench kar scan" ya haath se likhne ka tareeqa istemal karein.';
+}
 async function toggleCamera() {
   if (camera) { await stopCamera(); return; }
-  if (typeof Html5Qrcode === 'undefined') { $('camMsg').textContent = 'Camera library load nahi hui. Page dobara kholein.'; return; }
+  const msg = $('camMsg');
+  if (typeof Html5Qrcode === 'undefined') { msg.textContent = 'Camera library load nahi hui (internet check karein) aur page dobara kholein.'; return; }
+  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { msg.textContent = IN_APP ? 'Is app ke andar ke browser me camera band hota hai. Menu (⋮) se "Open in Chrome" / "Safari me kholein" karein.' : cameraError(new Error('insecure')); return; }
   const F = globalThis.Html5QrcodeSupportedFormats;
+  const cfgScan = { fps: 10, qrbox: (w, h) => ({ width: Math.max(100, Math.floor(Math.min(w - 16, 360))), height: Math.max(80, Math.floor(Math.min(h, 180))) }) };
+  msg.textContent = 'Camera khul raha hai… agar permission puche to Allow karein.';
+  $('camBtn').disabled = true;
   try {
     camera = new Html5Qrcode('reader', { formatsToSupport: F ? [F.CODE_128, F.QR_CODE, F.CODE_39, F.EAN_13, F.ITF, F.CODABAR, F.CODE_93, F.UPC_A] : undefined, useBarCodeDetectorIfSupported: true, verbose: false });
-    await camera.start({ facingMode: 'environment' }, { fps: 10, qrbox: (w, h) => ({ width: Math.max(100, Math.floor(Math.min(w - 16, 360))), height: Math.max(80, Math.floor(Math.min(h, 180))) }) }, (text) => handle(text), () => {});
-    $('camBtn').textContent = '■ Camera band karein'; $('camMsg').textContent = 'Barcode / QR ko box mein rakhein. Har scan par awaz aur vibration aayegi.';
-  } catch (e) { camera = null; $('camMsg').textContent = /Permission|NotAllowed/i.test(String(e)) ? 'Camera ki permission "Allow" karein (browser settings).' : 'Camera nahi khul saka: ' + (e?.message || e); }
+    try { await camera.start({ facingMode: 'environment' }, cfgScan, (text) => handle(text), () => {}); }
+    catch (first) { // peeche wala camera na mile to koi bhi camera
+      if (/NotAllowed|Permission|denied/i.test(String(first?.name || first))) throw first;
+      const cams = await Html5Qrcode.getCameras(); if (!cams?.length) throw first;
+      const back = cams.find((c) => /back|rear|environment/i.test(c.label)) || cams[cams.length - 1];
+      await camera.start(back.id, cfgScan, (text) => handle(text), () => {});
+    }
+    $('camBtn').textContent = '■ Camera band karein'; msg.className = 'muted small'; msg.textContent = 'Barcode / QR ko box mein rakhein. Har scan par awaz aur vibration aayegi.';
+  } catch (e) { try { camera?.clear(); } catch { /* khali */ } camera = null; msg.className = 'msg warn small'; msg.textContent = cameraError(e); }
+  finally { $('camBtn').disabled = false; }
 }
-async function stopCamera() { try { await camera?.stop(); camera?.clear(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; $('camMsg').textContent = ''; }
+async function stopCamera() { try { await camera?.stop(); camera?.clear(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; $('camMsg').className = 'msg warn small'; $('camMsg').textContent = ''; }
+/** Live camera na chale (permission / in-app browser) to phone ka apna camera app: photo kheench kar scan. */
+async function scanPhoto(file) {
+  const msg = $('camMsg'); if (!file) return; msg.className = 'muted small'; msg.textContent = 'Photo parh raha hun…';
+  try { const r = new Html5Qrcode('photoReader', { verbose: false }); const text = await r.scanFile(file, false); try { r.clear(); } catch { /* khali */ } msg.textContent = ''; handle(text); }
+  catch { msg.className = 'msg warn small'; msg.textContent = 'Photo me barcode nahi mila. Barcode saaf aur bara rakh kar dobara photo lein, ya CN haath se likhein.'; }
+  finally { $('photoIn').value = ''; }
+}
 
 // ---------- setup ----------
 function parseFragment() {
@@ -161,7 +189,8 @@ export function init() {
   $('gear').onclick = () => showSetup($('setup').hidden);
   $('cfgSave').onclick = saveSetup; $('cfgClear').onclick = () => { cfg.clear(); queue.set([]); stopCamera(); showSetup(true); $('cfgMsg').textContent = 'Is phone se hata diya.'; };
   $('mHand').onclick = () => { mode = 'hand'; paintMode(); }; $('mReturn').onclick = () => { mode = 'return'; paintMode(); };
-  $('camBtn').onclick = toggleCamera; $('refresh').onclick = loadList;
+  $('camBtn').onclick = toggleCamera; $('refresh').onclick = loadList; $('photoBtn').onclick = () => $('photoIn').click(); $('photoIn').onchange = (e) => scanPhoto(e.target.files?.[0]);
+  if (IN_APP) $('camMsg').textContent = 'Ye kisi app (WhatsApp wagera) ka andar wala browser lagta hai, camera yahan band ho sakta hai. Behtar: ⋮ menu → "Open in Chrome".';
   const go = () => { const v = $('manual').value; $('manual').value = ''; if (v.trim()) handle(v); };
   $('manualGo').onclick = go; $('manual').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
   addEventListener('online', () => flushQueue().then(loadList)); document.addEventListener('visibilitychange', () => { if (document.hidden && camera) stopCamera(); });
