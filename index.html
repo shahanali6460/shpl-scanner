@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self' https://script.google.com https://script.googleusercontent.com; manifest-src 'self'; base-uri 'none'; form-action 'none'">
   <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#0f172a">
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-128.png">
   <title>P&amp;L Hub Scanner</title>
-  <link rel="stylesheet" href="scanner.css">
+  <link rel="stylesheet" href="scanner.css?v=5">
 </head>
 <body>
   <header class="top">
-    <b>📷 Parcel Scanner</b>
+    <b>📷 Parcel Scanner</b> <small id="ver" class="muted"></small>
     <span id="totals" class="totals"></span>
     <button id="gear" class="icon" aria-label="Settings">⚙</button>
   </header>
@@ -41,7 +41,7 @@
         <div class="row">
           <button id="camBtn" class="btn primary wide">📷 Camera shuru karein</button>
         </div>
-        <div class="row"><button id="photoBtn" class="btn wide">📸 Photo kheench kar scan karein</button><input id="photoIn" type="file" accept="image/*" capture="environment" hidden></div>
+        <div class="row"><button id="photoBtn" class="btn wide">📸 Backup: photo kheench kar scan</button><input id="photoIn" type="file" accept="image/*" capture="environment" hidden></div>
         <p id="camMsg" class="msg warn small"></p>
         <div id="photoReader" hidden></div>
         <div class="row">
@@ -50,8 +50,8 @@
         </div>
       </div>
 
-      <section id="result" class="card result" hidden role="status" aria-live="polite"></section>
       <p id="queueMsg" class="msg warn" hidden></p>
+      <div id="cards" class="cards" aria-live="polite"></div>
 
       <section class="card">
         <div class="row between"><h3>Aaj ke scans</h3><button id="refresh" class="btn ghost sm">⟳</button></div>
@@ -61,7 +61,8 @@
     </section>
   </main>
 
-  <script src="lib/html5-qrcode.min.js"></script>
-  <script type="module" src="scanner.js"></script>
+  <script src="lib/barcode-detector-ponyfill.js?v=5"></script>
+  <script src="lib/html5-qrcode.min.js?v=5"></script>
+  <script type="module" src="scanner.js?v=5"></script>
 </body>
 </html>

@@ -1,0 +1,3 @@
+html5-qrcode 2.3.8 (Apache-2.0)            -> LICENSE-html5-qrcode.txt   (backup decoder)
+barcode-detector 3.2.5 (MIT)               -> LICENSE-barcode-detector.txt   (barcode-detector-ponyfill.js)
+zxing-wasm 3.1.8 (MIT) built from zxing-cpp (Apache-2.0)  -> LICENSE-zxing-wasm.txt   (zxing_reader.wasm)

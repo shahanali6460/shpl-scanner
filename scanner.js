@@ -34,17 +34,17 @@ export function normalizeCode(raw) {
 
 let audio = null;
 function feedback(kind) {
-  try { navigator.vibrate?.(kind === 'ok' ? 60 : kind === 'warn' ? [80, 60, 80] : [300]); } catch { /* vibrate nahi */ }
+  try { navigator.vibrate?.(kind === 'tick' ? 25 : kind === 'ok' ? 60 : kind === 'warn' ? [80, 60, 80] : [300]); } catch { /* vibrate nahi */ }
   try {
     audio = audio || new AudioContext(); let t = audio.currentTime;
-    for (const [f, ms] of { ok: [[880, 90]], warn: [[600, 110], [600, 110]], error: [[220, 350]] }[kind] || []) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f; g.gain.value = 0.15; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + ms / 1000); t += ms / 1000 + 0.06; }
+    for (const [f, ms] of { tick: [[1200, 35]], ok: [[880, 90]], warn: [[600, 110], [600, 110]], error: [[220, 350]] }[kind] || []) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f; g.gain.value = 0.15; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + ms / 1000); t += ms / 1000 + 0.06; }
   } catch { /* audio nahi */ }
 }
 
 // ---------- bridge ----------
 export async function api(action, body = {}) {
   const c = cfg.get(); if (!c.url || !c.key) throw Object.assign(new Error('Pehle setup karein.'), { kind: 'config' });
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 30000);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 50000);
   let res;
   try { res = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, action, key: c.key }), redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: ctl.signal }); }
   catch { throw Object.assign(new Error('Internet / server tak nahi pahunch saka.'), { kind: 'network' }); } finally { clearTimeout(timer); }
@@ -54,8 +54,15 @@ export async function api(action, body = {}) {
 }
 
 // ---------- state ----------
-let mode = 'hand', products = [], busy = Promise.resolve(), lastSeen = { code: '', at: 0 }, camera = null, delArm = null;
+const normKey = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+let mode = 'hand', products = [], todayDate = '', camera = null, delArm = null, sending = false, listTimer = null;
+const known = new Map();      // "mode:KEY" -> ledger row (pehle scan ho chuke parcels; server se + is session ke) — foran duplicate dikhane ke liye
+const inflight = new Set();   // "mode:KEY" jo bheje ja rahe hain
+const seenAt = new Map();     // KEY -> camera ne aakhri baar kab dekha (jab tak barcode screen par hai dobara nahi gina jata)
+let pending = [], cards = [];
 
+const money = (t) => String(t || '');
+const when = (s) => `${s.day && s.day === todayDate ? 'aaj' : dateOf(s.day)} ${timeOf(s.at)}`.trim();
 function paintMode() { $('mHand').classList.toggle('on', mode === 'hand'); $('mReturn').classList.toggle('on', mode === 'return'); }
 function paintTotals(t) { $('totals').textContent = t ? `Aaj: 🚚 ${t.hand} · ↩ ${t.ret}` : ''; }
 function paintQueue() { const n = queue.get().length; $('queueMsg').hidden = !n; $('queueMsg').textContent = n ? `⏳ ${n} scan offline queue mein hain — internet aate hi khud chale jayenge.` : ''; }
@@ -65,105 +72,212 @@ function productPicker(scan, after) {
   const sel = el('select', {}, el('option', { value: '' }, 'Product chunein…'), products.map((p) => el('option', { value: p }, p))), qty = el('input', { type: 'number', min: '1', value: '1', 'aria-label': 'Quantity' });
   return el('div', { class: 'assign' }, sel, qty, el('button', { class: 'btn sm', onclick: async (e) => {
     if (!sel.value || !(Number(qty.value) > 0)) return; e.target.disabled = true;
-    try { const r = await api('assign', { code: scan.code, mode: scan.mode, lines: [{ product: sel.value, qty: Math.round(Number(qty.value)) }] }); paintTotals(r.today); after?.(r.scan); await loadList(); } catch (err) { $('listMsg').textContent = err.message; e.target.disabled = false; }
+    try { const r = await api('assign', { code: scan.code, mode: scan.mode, lines: [{ product: sel.value, qty: Math.round(Number(qty.value)) }] }); paintTotals(r.today); known.set(scan.mode + ':' + normKey(scan.code), r.scan); after?.(r.scan); renderHistory(); } catch (err) { $('listMsg').textContent = err.message; e.target.disabled = false; }
   } }, 'Save'));
 }
 
-function showResult(kind, title, scan, note, withAssign) {
-  const color = { ok: '#0aac23', warn: '#f2a600', error: '#dc3c3d' }[kind], box = $('result');
-  box.hidden = false; box.style.setProperty('--c', color);
-  fill(box, scan ? el('div', { class: 'row between' }, el('span', { class: 'code' }, scan.code), el('span', { class: 'pill', style: `--c:${COLORS[scan.mode] || COLORS.hand}` }, MODES[scan.mode])) : null,
-    el('p', { class: 'strong' }, title), note ? el('p', { class: 'muted' }, note) : null,
-    scan && (scan.order || scan.lines?.length) ? el('dl', {}, scan.order ? [el('dt', {}, 'Order'), el('dd', {}, scan.order)] : null, scan.orderDay ? [el('dt', {}, 'Order ki date'), el('dd', {}, dateOf(scan.orderDay))] : null, el('dt', {}, 'Scan'), el('dd', {}, `${dateOf(scan.day)} ${timeOf(scan.at)}`), scan.city ? [el('dt', {}, 'City'), el('dd', {}, scan.city)] : null) : null,
-    scan?.lines?.length ? el('ul', {}, scan.lines.map((l) => el('li', {}, `${l.qty} × ${l.product}`))) : null,
-    withAssign && scan ? productPicker(scan, (s2) => showResult('ok', '✓ Product laga diya, sheet me likha gaya', s2)) : null);
+// ---------- result cards (har scan ka apna card, naye upar) ----------
+const LOOKUP_NOTE = {
+  off: 'Script mein Shopify ka token nahi laga, is liye order khud nahi dhoonda ja saka. (Guide ka "Shopify token" step karein.)',
+  miss: 'Shopify mein is tracking wala order nahi mila. Check karein ke order ki fulfillment mein ye CN / tracking number likha hai.',
+  skipped: 'Abhi thori der pehle dhoonda tha, nahi mila. "Dobara dhoondein" dabayein.',
+  error: 'Shopify se jawab nahi aaya.',
+};
+function lineEls(c, s) {
+  const warn = new Set((c.warnings || []).filter((x) => x.startsWith('product_not_found:')).map((x) => x.slice(18)));
+  return s.lines?.length ? el('ul', { class: 'lines' }, s.lines.map((l) => el('li', {}, el('b', {}, `${l.qty} ×`), ' ', l.product, warn.has(l.product) ? el('span', { class: 'tag' }, ' ⚠ sheet mein nahi') : null))) : null;
+}
+function renderCard(c) {
+  const s = c.scan, st = c.status, color = { saved: '#0aac23', duplicate: '#dc3c3d', unmatched: '#f2a600', wait: '#2a6df4', offline: '#f2a600', error: '#dc3c3d', invalid: '#dc3c3d' }[st];
+  const title = { saved: c.mode === 'hand' ? '✓ SAVE — Stock Out me likha gaya' : '✓ SAVE — Return In me likha gaya', duplicate: '⛔ DUPLICATE — ye parcel pehle scan ho chuka hai', unmatched: '⚠ Order nahi mila (scan save hai)', wait: '⏳ Order dhoond raha hun…', offline: '⏳ Internet nahi — queue mein rakh liya', error: '✕ Error', invalid: '✕ Ye tracking code sahi nahi lagta' }[st];
+  c.el.style.setProperty('--c', color);
+  fill(c.el,
+    el('div', { class: 'row between' }, el('span', { class: 'code' }, c.code), el('span', { class: 'pill', style: `--c:${COLORS[c.mode] || COLORS.hand}` }, MODES[c.mode])),
+    el('p', { class: 'strong big' }, title),
+    st === 'duplicate' && s ? el('p', { class: 'dupwhen' }, `Pehla scan: ${when(s)} ${s.source === 'pc' ? '💻' : '📱'}. Dobara nahi gina.`) : null,
+    st === 'error' || st === 'invalid' ? el('p', { class: 'muted' }, c.message || '') : null,
+    st === 'unmatched' ? el('p', { class: 'muted' }, (LOOKUP_NOTE[c.lookup] || '') + (c.lookup === 'error' && c.lookupMessage ? ' ' + c.lookupMessage : '')) : null,
+    s && (s.order || s.customer || s.city || s.total) ? el('dl', {}, s.order ? [el('dt', {}, 'Order'), el('dd', {}, s.order + (s.orderDay ? ` · ${dateOf(s.orderDay)}` : ''))] : null, s.customer ? [el('dt', {}, 'Customer'), el('dd', {}, s.customer)] : null, s.city ? [el('dt', {}, 'City'), el('dd', {}, s.city)] : null, s.total ? [el('dt', {}, 'Amount'), el('dd', {}, money(s.total))] : null) : null,
+    s ? lineEls(c, s) : null,
+    s ? el('p', { class: 'muted small' }, `Scan: ${when(s)}`) : null,
+    st === 'unmatched' ? el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: (e) => retry(c, e.target) }, '🔄 Dobara dhoondein')) : null,
+    st === 'unmatched' && s ? productPicker(s, (s2) => { c.scan = s2; c.status = 'saved'; renderCard(c); }) : null);
+}
+function addCard(c) {
+  c.el = el('section', { class: 'card result', role: 'status' }); cards.unshift(c); renderCard(c);
+  $('cards').prepend(c.el); while (cards.length > 30) cards.pop().el.remove();
+  return c;
+}
+function settle(c, r) { // r = { status, scan, lookup, lookupMessage }
+  c.status = { ok: 'saved', resolved: 'saved', duplicate: 'duplicate', unmatched: 'unmatched', invalid: 'invalid' }[r.status] || 'error';
+  c.scan = r.scan || c.scan; c.lookup = r.lookup; c.lookupMessage = r.lookupMessage; c.warnings = r.warnings || c.warnings;
+  if (r.scan && r.status !== 'invalid') known.set(c.mode + ':' + normKey(c.code), r.scan);
+  renderCard(c); return c.status;
+}
+async function retry(c, btn) {
+  btn.disabled = true; btn.textContent = 'Dhoond raha hun…';
+  try { const r = await api('scan', { code: c.code, mode: c.mode, source: 'phone', at: new Date().toISOString(), force: true }); todayDate = r.todayDate || todayDate; paintTotals(r.today); settle(c, r); renderHistory(); feedback(c.status === 'saved' ? 'ok' : 'warn'); }
+  catch (e) { btn.disabled = false; btn.textContent = '🔄 Dobara dhoondein'; c.lookup = 'error'; c.lookupMessage = e.message; renderCard(c); }
 }
 
-function describe(r, mode0) {
-  const w = (r.warnings || []).map((x) => (x.startsWith('product_not_found') ? `Sheet me "${x.split(':')[1]}" naam ka product nahi mila` : x.startsWith('date_not_found') ? `Sheet me ${x.split(':')[1]} ki date wala column nahi` : x)).join('. ');
-  if (r.status === 'ok' || r.status === 'resolved') return ['ok', mode0 === 'hand' ? '✓ Stock Out me likha gaya' : '✓ Return In me likha gaya', r.scan, w];
-  if (r.status === 'unmatched') return ['warn', 'Scan save ho gaya, magar order nahi mila', r.scan, 'Extension ke naksha me ye tracking abhi nahi. Product neeche se chunein, ya PC par extension kholein (naksha update hone par khud lag jayega).', true];
-  if (r.status === 'duplicate') return ['warn', `Ye parcel pehle hi ${MODES[mode0]} scan ho chuka (${timeOf(r.scan?.at)}). Dobara nahi gina.`, r.scan, w];
-  return ['error', 'Ye tracking code sahi nahi lagta.', null, ''];
-}
-
-// ---------- scan flow ----------
-function handle(raw) { busy = busy.then(() => process(raw)).catch(() => {}); return busy; }
-async function process(raw) {
+// ---------- scan flow: pehchan -> foran card -> batch mein server ----------
+/** quiet = camera (koi bhi anjaan QR chup chap chhor do). */
+function enqueue(raw, { quiet = false } = {}) {
   const code = normalizeCode(raw);
-  if (!code) { showResult('error', `"${String(raw).slice(0, 30)}" tracking code nahi lagta.`); feedback('error'); return; }
-  const now = Date.now(), tag = mode + ':' + code; if (tag === lastSeen.code && now - lastSeen.at < 4000) return; lastSeen = { code: tag, at: now }; // camera ek hi barcode baar baar parhta hai
+  if (!code) { if (!quiet) { addCard({ code: String(raw).slice(0, 30), mode, status: 'invalid', message: 'Ye tracking code nahi lagta.' }); feedback('error'); } return; }
+  const key = normKey(code), tag = mode + ':' + key;
+  if (inflight.has(tag)) return;
+  const k = known.get(tag);
+  if (k && k.status === 'ok') { addCard({ code, mode, status: 'duplicate', scan: k }); feedback('warn'); return; } // server ko poochne ki zaroorat nahi
+  const c = addCard({ code, mode, status: 'wait', scan: null }); inflight.add(tag); feedback('tick');
+  pending.push({ c, code, mode, tag, at: new Date().toISOString() }); pump();
+}
+const handle = (raw) => enqueue(raw);
+async function pump() {
+  if (sending) return; sending = true;
   try {
     await flushQueue();
-    const r = await api('scan', { code, mode, source: 'phone', at: new Date().toISOString() });
-    const [kind, title, scan, note, assign] = describe(r, mode); showResult(kind, title, scan, note, assign); feedback(kind === 'ok' ? 'ok' : kind); paintTotals(r.today); loadList();
-  } catch (e) {
-    if (e.kind === 'network') { queue.set([...queue.get(), { code, mode, at: new Date().toISOString() }]); showResult('warn', 'Internet nahi — scan queue mein rakh liya', { code, mode, day: '', at: new Date().toISOString(), lines: [] }, 'Internet aate hi khud bhej diya jayega.'); feedback('warn'); paintQueue(); }
-    else { showResult('error', e.message, null); feedback('error'); }
-  }
+    while (pending.length) {
+      const batch = pending.splice(0, 40); let worst = 'ok';
+      try {
+        const r = await api('apply', { scans: batch.map((b) => ({ code: b.code, mode: b.mode, source: 'phone', at: b.at })) });
+        todayDate = r.todayDate || todayDate; paintTotals(r.today);
+        batch.forEach((b, i) => { const res = r.results?.[i] || { status: 'error' }; const st = settle(b.c, { ...res, warnings: r.warnings, lookupMessage: res.lookup === 'error' ? r.lookupMessage : '' }); if (st === 'invalid' || st === 'error') worst = 'error'; else if (st !== 'saved' && worst === 'ok') worst = 'warn'; inflight.delete(b.tag); });
+      } catch (e) {
+        batch.forEach((b) => inflight.delete(b.tag));
+        if (e.kind === 'network') { queue.set([...queue.get(), ...batch.map((b) => ({ code: b.code, mode: b.mode, at: b.at }))]); batch.forEach((b) => { b.c.status = 'offline'; renderCard(b.c); }); paintQueue(); worst = 'warn'; }
+        else { batch.forEach((b) => { b.c.status = 'error'; b.c.message = e.message; renderCard(b.c); }); worst = 'error'; }
+      }
+      feedback(worst);
+    }
+  } finally { sending = false; if (pending.length) pump(); }
+  renderHistory();
 }
 async function flushQueue() {
   const q = queue.get(); if (!q.length) return;
-  const rest = [];
-  for (const [i, x] of q.entries()) { try { await api('scan', { code: x.code, mode: x.mode, source: 'phone', at: x.at }); } catch (e) { if (e.kind === 'network') { rest.push(...q.slice(i)); break; } } }
-  queue.set(rest); paintQueue();
+  try {
+    const r = await api('apply', { scans: q.slice(0, 100).map((x) => ({ code: x.code, mode: x.mode, source: 'phone', at: x.at })) });
+    (r.results || []).forEach((res, i) => { if (res.scan && res.status !== 'invalid') known.set(q[i].mode + ':' + normKey(q[i].code), res.scan); });
+    queue.set(q.slice(100)); todayDate = r.todayDate || todayDate; paintTotals(r.today);
+  } catch (e) { if (e.kind !== 'network') queue.set(q.slice(100)); } // network nahi to wahin rahe; baqi errors par ye batch chhor do
+  paintQueue();
 }
 
 // ---------- history ----------
 async function loadList() {
   try {
-    const r = await api('list', { limit: 100 }); products = r.products || []; paintTotals(r.totals);
-    $('listMsg').textContent = r.scans.length ? `${r.scans.length} scans (${r.today}). Server ki date Pakistan ki na ho to Apps Script ka time zone theek karein.` : 'Aaj abhi koi scan nahi.';
-    fill($('history'), r.scans.map((s) => el('li', {},
-      el('div', { class: 'h1' }, el('span', { class: 'code' }, s.code), el('span', { class: 'pill', style: `--c:${COLORS[s.mode]}` }, MODES[s.mode]), s.source === 'pc' ? '💻' : '📱', el('span', { class: 't' }, timeOf(s.at))),
-      s.order || s.lines.length ? el('div', { class: 'small' }, [s.order, s.orderDay ? dateOf(s.orderDay) : '', s.city].filter(Boolean).join(' · ')) : null,
-      s.lines.length ? el('div', { class: 'small muted' }, s.lines.map((l) => `${l.qty}× ${l.product}`).join(', ')) : productPicker(s, null) || el('div', { class: 'small muted' }, 'Order nahi mila'),
-      el('div', {}, el('button', { class: 'btn ghost sm', onclick: async (e) => {
-        const id = s.code + s.mode; if (delArm !== id) { delArm = id; e.target.textContent = 'Pakka hatayen?'; setTimeout(() => { if (delArm === id) { delArm = null; e.target.textContent = '✕ Hatayein'; } }, 4000); return; }
-        try { const d = await api('remove', { items: [{ key: s.key, mode: s.mode }] }); delArm = null; paintTotals(d.today); loadList(); } catch (err) { $('listMsg').textContent = err.message; }
-      } }, '✕ Hatayein')))));
+    const r = await api('list', { day: 'all', limit: 500 }); products = r.products || []; todayDate = r.today || todayDate;
+    known.clear(); for (const s of r.scans) known.set(s.mode + ':' + (s.key || normKey(s.code)), s);
+    paintTotals(r.todayTotals || r.totals); renderHistory();
   } catch (e) { $('listMsg').textContent = e.message; }
+}
+function renderHistory() {
+  const rows = [...known.values()].filter((s) => s.day === todayDate).sort((a, b) => String(b.at).localeCompare(String(a.at))).slice(0, 100);
+  $('listMsg').textContent = rows.length ? `Aaj ${rows.length} scans. Server ki date Pakistan ki na ho to Apps Script ka time zone theek karein.` : 'Aaj abhi koi scan nahi.';
+  fill($('history'), rows.map((s) => el('li', {},
+    el('div', { class: 'h1' }, el('span', { class: 'code' }, s.code), el('span', { class: 'pill', style: `--c:${COLORS[s.mode]}` }, MODES[s.mode]), s.source === 'pc' ? '💻' : '📱', el('span', { class: 't' }, timeOf(s.at))),
+    s.order || s.lines.length ? el('div', { class: 'small' }, [s.order, s.orderDay ? dateOf(s.orderDay) : '', s.customer, s.city, s.total].filter(Boolean).join(' · ')) : null,
+    s.lines.length ? el('div', { class: 'small muted' }, s.lines.map((l) => `${l.qty}× ${l.product}`).join(', ')) : productPicker(s, null) || el('div', { class: 'small muted' }, 'Order nahi mila'),
+    el('div', {}, el('button', { class: 'btn ghost sm', onclick: async (e) => {
+      const id = s.code + s.mode; if (delArm !== id) { delArm = id; e.target.textContent = 'Pakka hatayen?'; setTimeout(() => { if (delArm === id) { delArm = null; e.target.textContent = '✕ Hatayein'; } }, 4000); return; }
+      try { const d = await api('remove', { items: [{ key: s.key, mode: s.mode }] }); delArm = null; known.delete(s.mode + ':' + s.key); paintTotals(d.today); renderHistory(); } catch (err) { $('listMsg').textContent = err.message; }
+    } }, '✕ Hatayein')))));
 }
 
 // ---------- camera ----------
+// Hum khud getUserMedia chalate hain (har step ka saaf message screen par). Frame mein JITNE barcode / QR hon sab ek saath parhe jate hain:
+// Android Chrome ka apna BarcodeDetector, warna page ke saath aane wala zxing (wasm) decoder; aakhri sahara html5-qrcode (ek ek code).
+export const VERSION = 'v5 · 5 Dec 2026';
 const IN_APP = /(FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|Telegram|MicroMessenger|TikTok|GSA\/|; wv\))/i.test(navigator.userAgent || '');
+const setCam = (t, bad) => { const m = $('camMsg'); m.className = bad ? 'msg warn small' : 'muted small'; m.textContent = t; };
 export function cameraError(e) {
-  const n = String(e?.name || e || ''), t = String(e?.message || e || '');
-  if (!window.isSecureContext) return 'Ye page https par nahi khula, is liye camera band hai. Link `https://` se shuru hona chahiye.';
-  if (/NotAllowed|Permission|denied/i.test(n + t)) return 'Camera ki permission band hai. Chrome me address bar ke bagal ka 🔒 / ⓘ dabayein → Permissions → Camera → Allow, phir page refresh karein. (iPhone: Settings → Safari → Camera → Allow.)';
-  if (/NotFound|DevicesNotFound|Requested device not found/i.test(n + t)) return 'Is phone me camera nahi mila.';
-  if (/NotReadable|TrackStart|AbortError|in use/i.test(n + t)) return 'Camera kisi aur app me khula hai. Doosri app band karke dobara koshish karein.';
-  return 'Camera nahi khul saka (' + (t || n || 'pata nahi') + '). Niche "Photo kheench kar scan" ya haath se likhne ka tareeqa istemal karein.';
+  const n = String(e?.name || ''), t = String(e?.message || e || ''), tag = n ? ` [${n}]` : '';
+  if (typeof window !== 'undefined' && window.isSecureContext === false) return 'Ye page https par nahi khula, is liye camera band hai. Link https:// se shuru hona chahiye.';
+  if (/NotAllowed|Permission|denied|SecurityError/i.test(n + t)) return 'Camera ki permission band hai' + tag + '. Chrome me address bar ke bagal 🔒 / ⓘ → Permissions → Camera → Allow. Phir Android Settings → Apps → Chrome → Permissions → Camera → Allow (Xiaomi/MIUI me ye alag se band hota hai). Phir page refresh karein.';
+  if (/NotFound|DevicesNotFound|Requested device not found/i.test(n + t)) return 'Is phone me camera nahi mila' + tag + '.';
+  if (/NotReadable|TrackStart|AbortError|in use|Could not start/i.test(n + t)) return 'Camera kisi aur app me khula hai ya phone ne roka hai' + tag + '. Doosri camera apps band karein, Chrome ko force-stop karke dobara kholein.';
+  if (/Timeout/i.test(n + t)) return 'Camera ne 15 second tak jawab nahi diya' + tag + '. Android Settings → Apps → Chrome → Permissions → Camera check karein, Chrome band karke dobara kholein, ya "Photo kheench kar scan" istemal karein.';
+  return 'Camera nahi khul saka' + tag + ' (' + (t || 'pata nahi') + '). "Photo kheench kar scan" ya haath se likhne ka tareeqa istemal karein.';
+}
+const withTimeout = (p, ms, label) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(Object.assign(new Error(label + ' timeout'), { name: 'Timeout' })), ms))]);
+const FORMATS = ['code_128', 'qr_code', 'code_39', 'ean_13', 'ean_8', 'itf', 'codabar', 'code_93', 'upc_a', 'upc_e'];
+let detector;  // { det, kind: 'native'|'wasm' } | null
+/** Multi-code decoder (ek baar banta hai). */
+export async function getDetector() {
+  if (detector !== undefined) return detector;
+  detector = null;
+  if (typeof BarcodeDetector === 'function') { try { const sup = (await BarcodeDetector.getSupportedFormats?.()) || FORMATS, f = FORMATS.filter((x) => sup.includes(x)); if (f.length) { detector = { det: new BarcodeDetector({ formats: f }), kind: 'native' }; return detector; } } catch { /* wasm try karein */ } }
+  if (typeof BarcodeDetectionAPI !== 'undefined') {
+    try {
+      BarcodeDetectionAPI.setZXingModuleOverrides({ locateFile: (path, prefix) => (/\.wasm$/.test(path) ? 'lib/zxing_reader.wasm?v=5' : prefix + path) });
+      const det = new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMATS }), c = document.createElement('canvas'); c.width = c.height = 32;
+      await det.detect(c); // wasm abhi load ho jaye
+      detector = { det, kind: 'wasm' };
+    } catch { detector = null; }
+  }
+  return detector;
+}
+let reader = null, readerBusy = false;
+/** Ek frame / image (canvas ya File) se EK barcode text ya null (html5-qrcode — aakhri sahara). */
+export async function decodeBlob(file) {
+  if (typeof Html5Qrcode === 'undefined' || readerBusy) return null;
+  readerBusy = true;
+  try { reader = reader || new Html5Qrcode('photoReader', { verbose: false }); return await reader.scanFile(file, false); } catch { return null; } finally { readerBusy = false; }
+}
+async function openStream() {
+  const tries = [{ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false }, { video: { facingMode: { ideal: 'environment' } }, audio: false }, { video: true, audio: false }];
+  let last;
+  for (const c of tries) { try { return await withTimeout(navigator.mediaDevices.getUserMedia(c), 15000, 'getUserMedia'); } catch (e) { last = e; if (/NotAllowed|Permission|denied|Timeout/i.test(e.name + e.message)) throw e; } }
+  throw last;
+}
+/** Frame ke sab codes ek saath -> enqueue. Jo code screen par laga rehta hai wo ek baar hi gina jata hai. */
+function onCodes(texts) {
+  const now = Date.now(), fresh = [];
+  for (const t of new Set(texts)) { const code = normalizeCode(t); if (!code) continue; const key = normKey(code), last = seenAt.get(key); seenAt.set(key, now); if (last && now - last < 2500) continue; fresh.push(t); }
+  if (seenAt.size > 400) for (const [k, v] of seenAt) if (now - v > 60000) seenAt.delete(k);
+  fresh.forEach((t) => enqueue(t, { quiet: true }));
+  return fresh.length;
 }
 async function toggleCamera() {
   if (camera) { await stopCamera(); return; }
-  const msg = $('camMsg');
-  if (typeof Html5Qrcode === 'undefined') { msg.textContent = 'Camera library load nahi hui (internet check karein) aur page dobara kholein.'; return; }
-  if (!window.isSecureContext || !navigator.mediaDevices?.getUserMedia) { msg.textContent = IN_APP ? 'Is app ke andar ke browser me camera band hota hai. Menu (⋮) se "Open in Chrome" / "Safari me kholein" karein.' : cameraError(new Error('insecure')); return; }
-  const F = globalThis.Html5QrcodeSupportedFormats;
-  const cfgScan = { fps: 10, qrbox: (w, h) => ({ width: Math.max(100, Math.floor(Math.min(w - 16, 360))), height: Math.max(80, Math.floor(Math.min(h, 180))) }) };
-  msg.textContent = 'Camera khul raha hai… agar permission puche to Allow karein.';
-  $('camBtn').disabled = true;
+  if (!navigator.mediaDevices?.getUserMedia || window.isSecureContext === false) { setCam(IN_APP ? 'Is app ke andar ke browser me camera band hota hai. Menu (⋮) se "Open in Chrome" / "Safari me kholein" karein.' : cameraError({}), true); return; }
+  $('camBtn').disabled = true; setCam('1/3 Camera ki ijazat maang raha hun… permission puche to Allow dabayein.');
+  let stream;
   try {
-    camera = new Html5Qrcode('reader', { formatsToSupport: F ? [F.CODE_128, F.QR_CODE, F.CODE_39, F.EAN_13, F.ITF, F.CODABAR, F.CODE_93, F.UPC_A] : undefined, useBarCodeDetectorIfSupported: true, verbose: false });
-    try { await camera.start({ facingMode: 'environment' }, cfgScan, (text) => handle(text), () => {}); }
-    catch (first) { // peeche wala camera na mile to koi bhi camera
-      if (/NotAllowed|Permission|denied/i.test(String(first?.name || first))) throw first;
-      const cams = await Html5Qrcode.getCameras(); if (!cams?.length) throw first;
-      const back = cams.find((c) => /back|rear|environment/i.test(c.label)) || cams[cams.length - 1];
-      await camera.start(back.id, cfgScan, (text) => handle(text), () => {});
-    }
-    $('camBtn').textContent = '■ Camera band karein'; msg.className = 'muted small'; msg.textContent = 'Barcode / QR ko box mein rakhein. Har scan par awaz aur vibration aayegi.';
-  } catch (e) { try { camera?.clear(); } catch { /* khali */ } camera = null; msg.className = 'msg warn small'; msg.textContent = cameraError(e); }
+    stream = await openStream();
+    const track = stream.getVideoTracks()[0], st = track?.getSettings?.() || {};
+    try { await track?.applyConstraints?.({ advanced: [{ focusMode: 'continuous' }] }); } catch { /* focus control nahi */ }
+    setCam(`2/3 Camera mil gaya (${track?.label || 'camera'} ${st.width || '?'}×${st.height || '?'}). Scanner taiyar ho raha hai…`);
+    const video = el('video', { class: 'scan-video', autoplay: true, muted: true, playsinline: true }); video.muted = true; video.setAttribute('playsinline', ''); video.srcObject = stream;
+    fill($('reader'), video); await withTimeout(video.play(), 8000, 'video.play');
+    const d = await getDetector(), canvas = document.createElement('canvas'); let alive = true, timer = null, frames = 0;
+    const tick = async () => {
+      if (!alive) return;
+      try {
+        if (video.readyState >= 2 && video.videoWidth) {
+          if (d) onCodes((await d.det.detect(video)).map((x) => x.rawValue).filter(Boolean));
+          else { const w = Math.min(video.videoWidth, 960), r = w / video.videoWidth; canvas.width = w; canvas.height = Math.round(video.videoHeight * r); canvas.getContext('2d').drawImage(video, 0, 0, canvas.width, canvas.height); const blob = await new Promise((res) => canvas.toBlob(res, 'image/jpeg', 0.85)); const text = blob ? await decodeBlob(new File([blob], 'frame.jpg', { type: 'image/jpeg' })) : null; if (text) onCodes([text]); }
+          frames++;
+        }
+      } catch { /* frame mein kuch nahi */ }
+      timer = setTimeout(tick, d?.kind === 'native' ? 90 : d ? 40 : 600);
+    };
+    camera = { stop: async () => { alive = false; clearTimeout(timer); stream.getTracks().forEach((t) => t.stop()); fill($('reader')); }, get frames() { return frames; } };
+    $('camBtn').textContent = '■ Camera band karein';
+    setCam('3/3 Scanner chal raha hai — ek saath kai barcode / QR screen par rakhein, sab khud scan honge.' + (d ? '' : ' (Is browser me scan thora slow hai: ek ek code, seedha aur roshan rakhein.)'));
+    tick();
+  } catch (e) { try { stream?.getTracks().forEach((t) => t.stop()); } catch { /* khali */ } camera = null; fill($('reader')); setCam(cameraError(e), true); }
   finally { $('camBtn').disabled = false; }
 }
-async function stopCamera() { try { await camera?.stop(); camera?.clear(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; $('camMsg').className = 'msg warn small'; $('camMsg').textContent = ''; }
-/** Live camera na chale (permission / in-app browser) to phone ka apna camera app: photo kheench kar scan. */
+async function stopCamera() { try { await camera?.stop(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; setCam(''); }
+/** Backup: live camera na chale to phone ka camera app. Photo mein bhi sab codes. */
 async function scanPhoto(file) {
-  const msg = $('camMsg'); if (!file) return; msg.className = 'muted small'; msg.textContent = 'Photo parh raha hun…';
-  try { const r = new Html5Qrcode('photoReader', { verbose: false }); const text = await r.scanFile(file, false); try { r.clear(); } catch { /* khali */ } msg.textContent = ''; handle(text); }
-  catch { msg.className = 'msg warn small'; msg.textContent = 'Photo me barcode nahi mila. Barcode saaf aur bara rakh kar dobara photo lein, ya CN haath se likhein.'; }
-  finally { $('photoIn').value = ''; }
+  if (!file) return; setCam('Photo parh raha hun…');
+  let texts = [];
+  try { const d = await getDetector(); if (d) { const bmp = await createImageBitmap(file); try { texts = (await d.det.detect(bmp)).map((x) => x.rawValue).filter(Boolean); } finally { bmp.close?.(); } } } catch { /* html5-qrcode try karein */ }
+  if (!texts.length) { const one = await decodeBlob(file); if (one) texts = [one]; }
+  $('photoIn').value = '';
+  if (texts.length) { setCam(`${new Set(texts).size} code mila.`); new Set(texts).forEach((t) => enqueue(t)); } else setCam('Photo me barcode nahi mila. Barcode saaf aur bara rakh kar dobara photo lein, ya CN haath se likhein.', true);
 }
 
 // ---------- setup ----------
@@ -182,7 +296,7 @@ async function saveSetup() {
   try { const r = await api('ping'); msg.className = 'msg ok'; msg.textContent = `Connected ✓ ${r.tab} · ${r.products} products`; showSetup(false); startUi(); }
   catch (e) { cfg.set(old); msg.className = 'msg bad'; msg.textContent = e.message; }
 }
-function startUi() { paintMode(); paintQueue(); loadList(); }
+function startUi() { paintMode(); paintQueue(); loadList(); getDetector(); clearInterval(listTimer); listTimer = setInterval(() => { if (!document.hidden && !sending && !pending.length) loadList(); }, 90000); }
 
 export function init() {
   parseFragment();
@@ -190,10 +304,11 @@ export function init() {
   $('cfgSave').onclick = saveSetup; $('cfgClear').onclick = () => { cfg.clear(); queue.set([]); stopCamera(); showSetup(true); $('cfgMsg').textContent = 'Is phone se hata diya.'; };
   $('mHand').onclick = () => { mode = 'hand'; paintMode(); }; $('mReturn').onclick = () => { mode = 'return'; paintMode(); };
   $('camBtn').onclick = toggleCamera; $('refresh').onclick = loadList; $('photoBtn').onclick = () => $('photoIn').click(); $('photoIn').onchange = (e) => scanPhoto(e.target.files?.[0]);
+  $('ver').textContent = VERSION;
   if (IN_APP) $('camMsg').textContent = 'Ye kisi app (WhatsApp wagera) ka andar wala browser lagta hai, camera yahan band ho sakta hai. Behtar: ⋮ menu → "Open in Chrome".';
   const go = () => { const v = $('manual').value; $('manual').value = ''; if (v.trim()) handle(v); };
   $('manualGo').onclick = go; $('manual').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-  addEventListener('online', () => flushQueue().then(loadList)); document.addEventListener('visibilitychange', () => { if (document.hidden && camera) stopCamera(); });
+  addEventListener('online', () => pump().then(loadList)); document.addEventListener('visibilitychange', () => { if (document.hidden && camera) stopCamera(); });
   addEventListener('hashchange', () => { parseFragment(); const c2 = cfg.get(); if (c2.url && c2.key) { showSetup(false); startUi(); } });
   const c = cfg.get(); if (c.url && c.key) { showSetup(false); startUi(); } else showSetup(true);
 }
