@@ -2,7 +2,7 @@
 // link + key sirf is phone ke localStorage mein rehte hain (aap ke apne daale hue).
 const $ = (id) => document.getElementById(id);
 const BRIDGE = /^https:\/\/script\.google\.com\/(a\/[A-Za-z0-9.-]+\/)?macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/;
-const MODES = { hand: 'Hand Deliver', return: '2nd Return' }, COLORS = { hand: '#2a6df4', return: '#e0572f' };
+const MODES = { hand: 'Hand Deliver', return: 'Return' }, COLORS = { hand: '#2a6df4', return: '#e0572f' };
 const CFG_KEY = 'shpl_cfg', QUEUE_KEY = 'shpl_queue';
 
 // ---------- helpers ----------
@@ -40,17 +40,37 @@ function feedback(kind) {
     for (const [f, ms] of { tick: [[1200, 35]], ok: [[880, 90]], warn: [[600, 110], [600, 110]], error: [[220, 350]] }[kind] || []) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f; g.gain.value = 0.15; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + ms / 1000); t += ms / 1000 + 0.06; }
   } catch { /* audio nahi */ }
 }
+/** Scan ka nateeja screen par rang se: green = save ho gaya, red = nahi hua (duplicate / error / ghalat code), peela = order nahi mila ya queue. */
+let flashTimer = null;
+const RED = new Set(['duplicate', 'error', 'invalid', 'rejected']);
+function flash(statuses) {
+  const list = [].concat(statuses).filter((x) => x && x !== 'wait'); if (!list.length) return;
+  const kind = list.some((x) => RED.has(x)) ? 'bad' : list.every((x) => x === 'saved') ? 'good' : 'mid';
+  const f = $('scanFlash'), r = $('reader'); if (!f) return;
+  f.className = 'scan-flash ' + kind; r?.classList.remove('good', 'bad', 'mid'); r?.classList.add(kind);
+  clearTimeout(flashTimer); flashTimer = setTimeout(() => { f.className = 'scan-flash'; r?.classList.remove('good', 'bad', 'mid'); }, 1400);
+}
 
 // ---------- bridge ----------
-export async function api(action, body = {}) {
+let apiChain = Promise.resolve();
+const isBusy = (j) => j && (j.error === 'busy' || /lock timeout|another process/i.test(String(j.message || '')));
+/** Saari requests ek ke baad ek (phone khud server par bheed nahi lagata); server "masroof" kahe to chupke se dobara koshish. */
+export function api(action, body = {}) {
+  const run = () => apiOnce(action, body), p = apiChain.then(run, run);
+  apiChain = p.catch(() => {}); return p;
+}
+async function apiOnce(action, body) {
   const c = cfg.get(); if (!c.url || !c.key) throw Object.assign(new Error('Pehle setup karein.'), { kind: 'config' });
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 50000);
-  let res;
-  try { res = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, action, key: c.key }), redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: ctl.signal }); }
-  catch { throw Object.assign(new Error('Internet / server tak nahi pahunch saka.'), { kind: 'network' }); } finally { clearTimeout(timer); }
-  let j; try { j = await res.json(); } catch { throw Object.assign(new Error('Script ne sahi jawab nahi diya (deploy mein "Anyone" chunna tha?).'), { kind: 'deploy' }); }
-  if (!j || j.ok === false) throw Object.assign(new Error(j?.message || 'Script error.'), { kind: j?.error || 'script' });
-  return j;
+  for (let attempt = 0; ; attempt++) {
+    const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 50000);
+    let res;
+    try { res = await fetch(c.url, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ ...body, action, key: c.key }), redirect: 'follow', credentials: 'omit', cache: 'no-store', referrerPolicy: 'no-referrer', signal: ctl.signal }); }
+    catch { throw Object.assign(new Error('Internet / server tak nahi pahunch saka.'), { kind: 'network' }); } finally { clearTimeout(timer); }
+    let j; try { j = await res.json(); } catch { throw Object.assign(new Error('Script ne sahi jawab nahi diya (deploy mein "Anyone" chunna tha?).'), { kind: 'deploy' }); }
+    if (isBusy(j)) { if (attempt < 5) { await new Promise((r) => setTimeout(r, 1200 * (attempt + 1))); continue; } throw Object.assign(new Error('Server abhi masroof hai, scan queue mein rakh liya — khud dobara jayega.'), { kind: 'network' }); } // queue + auto-retry
+    if (!j || j.ok === false) throw Object.assign(new Error(j?.message || 'Script error.'), { kind: j?.error || 'script' });
+    return j;
+  }
 }
 
 // ---------- state ----------
@@ -65,14 +85,15 @@ const money = (t) => String(t || '');
 const when = (s) => `${s.day && s.day === todayDate ? 'aaj' : dateOf(s.day)} ${timeOf(s.at)}`.trim();
 function paintMode() { $('mHand').classList.toggle('on', mode === 'hand'); $('mReturn').classList.toggle('on', mode === 'return'); }
 function paintTotals(t) { $('totals').textContent = t ? `Aaj: 🚚 ${t.hand} · ↩ ${t.ret}` : ''; }
-function paintQueue() { const n = queue.get().length; $('queueMsg').hidden = !n; $('queueMsg').textContent = n ? `⏳ ${n} scan offline queue mein hain — internet aate hi khud chale jayenge.` : ''; }
+let retryTimer = null;
+function paintQueue() { const n = queue.get().length; $('queueMsg').hidden = !n; $('queueMsg').textContent = n ? `⏳ ${n} scan queue mein hain — khud dobara bheje ja rahe hain.` : ''; if (n && !retryTimer) retryTimer = setTimeout(() => { retryTimer = null; pump(); }, 12000); }
 
 function productPicker(scan, after) {
   if (!products.length) return null;
   const sel = el('select', {}, el('option', { value: '' }, 'Product chunein…'), products.map((p) => el('option', { value: p }, p))), qty = el('input', { type: 'number', min: '1', value: '1', 'aria-label': 'Quantity' });
   return el('div', { class: 'assign' }, sel, qty, el('button', { class: 'btn sm', onclick: async (e) => {
     if (!sel.value || !(Number(qty.value) > 0)) return; e.target.disabled = true;
-    try { const r = await api('assign', { code: scan.code, mode: scan.mode, lines: [{ product: sel.value, qty: Math.round(Number(qty.value)) }] }); paintTotals(r.today); known.set(scan.mode + ':' + normKey(scan.code), r.scan); after?.(r.scan); renderHistory(); } catch (err) { $('listMsg').textContent = err.message; e.target.disabled = false; }
+    try { const r = await api('assign', { code: scan.code, mode: scan.mode, lines: [{ product: sel.value, qty: Math.round(Number(qty.value)) }] }); paintTotals(r.today); known.set(scan.mode + ':' + normKey(scan.code), r.scan); after?.(r.scan); renderHistory(); flash('saved'); } catch (err) { $('listMsg').textContent = err.message; e.target.disabled = false; }
   } }, 'Save'));
 }
 
@@ -88,16 +109,18 @@ function lineEls(c, s) {
   return s.lines?.length ? el('ul', { class: 'lines' }, s.lines.map((l) => el('li', {}, el('b', {}, `${l.qty} ×`), ' ', l.product, warn.has(l.product) ? el('span', { class: 'tag' }, ' ⚠ sheet mein nahi') : null))) : null;
 }
 function renderCard(c) {
-  const s = c.scan, st = c.status, color = { saved: '#0aac23', duplicate: '#dc3c3d', unmatched: '#f2a600', wait: '#2a6df4', offline: '#f2a600', error: '#dc3c3d', invalid: '#dc3c3d' }[st];
-  const title = { saved: c.mode === 'hand' ? '✓ SAVE — Stock Out me likha gaya' : '✓ SAVE — Return In me likha gaya', duplicate: '⛔ DUPLICATE — ye parcel pehle scan ho chuka hai', unmatched: '⚠ Order nahi mila (scan save hai)', wait: '⏳ Order dhoond raha hun…', offline: '⏳ Internet nahi — queue mein rakh liya', error: '✕ Error', invalid: '✕ Ye tracking code sahi nahi lagta' }[st];
+  const s = c.scan, st = c.status, color = { saved: '#0aac23', duplicate: '#dc3c3d', unmatched: '#f2a600', wait: '#2a6df4', offline: '#f2a600', error: '#dc3c3d', invalid: '#dc3c3d', rejected: '#dc3c3d' }[st];
+  const title = { saved: c.mode === 'hand' ? '✓ SAVE — Stock Out me likha gaya' : '✓ SAVE — Return In me likha gaya', duplicate: '⛔ DUPLICATE — ye parcel pehle scan ho chuka hai', unmatched: '⚠ Order nahi mila (scan save hai)', wait: '⏳ Order dhoond raha hun…', offline: '⏳ Internet nahi — queue mein rakh liya', error: '✕ Error', invalid: '✕ Ye tracking code sahi nahi lagta', rejected: c.reason === 'not_ours' ? '⛔ Ye parcel hamara nahi — Return enter NAHI hua' : '⛔ Return enter nahi hua — Shopify se check nahi ho saka' }[st];
   c.el.style.setProperty('--c', color);
   fill(c.el,
     el('div', { class: 'row between' }, el('span', { class: 'code' }, c.code), el('span', { class: 'pill', style: `--c:${COLORS[c.mode] || COLORS.hand}` }, MODES[c.mode])),
     el('p', { class: 'strong big' }, title),
     st === 'duplicate' && s ? el('p', { class: 'dupwhen' }, `Pehla scan: ${when(s)} ${s.source === 'pc' ? '💻' : '📱'}. Dobara nahi gina.`) : null,
     st === 'error' || st === 'invalid' ? el('p', { class: 'muted' }, c.message || '') : null,
+    st === 'rejected' ? el('p', { class: 'muted' }, c.reason === 'not_ours' ? 'Shopify me is tracking ka koi order nahi mila, is liye ye parcel Return me nahi likha gaya.' : c.reason === 'shopify_off' ? 'Script me Shopify ka token nahi laga, is liye parcel check nahi ho sakta. (Guide ka "Shopify token" step karein.)' : 'Shopify ne jawab nahi diya' + (c.lookupMessage ? ' (' + c.lookupMessage + ')' : '') + '. Thori der baad dobara scan karein.') : null,
+    st === 'rejected' ? el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: (e) => retry(c, e.target) }, '🔄 Dobara check karein')) : null,
     st === 'unmatched' ? el('p', { class: 'muted' }, (LOOKUP_NOTE[c.lookup] || '') + (c.lookup === 'error' && c.lookupMessage ? ' ' + c.lookupMessage : '')) : null,
-    s && (s.order || s.customer || s.city || s.total) ? el('dl', {}, s.order ? [el('dt', {}, 'Order'), el('dd', {}, s.order + (s.orderDay ? ` · ${dateOf(s.orderDay)}` : ''))] : null, s.customer ? [el('dt', {}, 'Customer'), el('dd', {}, s.customer)] : null, s.city ? [el('dt', {}, 'City'), el('dd', {}, s.city)] : null, s.total ? [el('dt', {}, 'Amount'), el('dd', {}, money(s.total))] : null) : null,
+    s && (s.order || s.customer || s.city || s.total || s.worker) ? el('dl', {}, s.worker ? [el('dt', {}, 'Dispatch worker'), el('dd', {}, s.worker)] : null, s.order ? [el('dt', {}, 'Order'), el('dd', {}, s.order + (s.orderDay ? ` · ${dateOf(s.orderDay)}` : ''))] : null, s.customer ? [el('dt', {}, 'Customer'), el('dd', {}, s.customer)] : null, s.city ? [el('dt', {}, 'City'), el('dd', {}, s.city)] : null, s.total ? [el('dt', {}, 'Amount'), el('dd', {}, money(s.total))] : null) : null,
     s ? lineEls(c, s) : null,
     s ? el('p', { class: 'muted small' }, `Scan: ${when(s)}`) : null,
     st === 'unmatched' ? el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: (e) => retry(c, e.target) }, '🔄 Dobara dhoondein')) : null,
@@ -109,26 +132,26 @@ function addCard(c) {
   return c;
 }
 function settle(c, r) { // r = { status, scan, lookup, lookupMessage }
-  c.status = { ok: 'saved', resolved: 'saved', duplicate: 'duplicate', unmatched: 'unmatched', invalid: 'invalid' }[r.status] || 'error';
+  c.status = { ok: 'saved', resolved: 'saved', duplicate: 'duplicate', unmatched: 'unmatched', invalid: 'invalid', rejected: 'rejected' }[r.status] || 'error'; c.reason = r.reason;
   c.scan = r.scan || c.scan; c.lookup = r.lookup; c.lookupMessage = r.lookupMessage; c.warnings = r.warnings || c.warnings;
   if (r.scan && r.status !== 'invalid') known.set(c.mode + ':' + normKey(c.code), r.scan);
   renderCard(c); return c.status;
 }
 async function retry(c, btn) {
   btn.disabled = true; btn.textContent = 'Dhoond raha hun…';
-  try { const r = await api('scan', { code: c.code, mode: c.mode, source: 'phone', at: new Date().toISOString(), force: true }); todayDate = r.todayDate || todayDate; paintTotals(r.today); settle(c, r); renderHistory(); feedback(c.status === 'saved' ? 'ok' : 'warn'); }
-  catch (e) { btn.disabled = false; btn.textContent = '🔄 Dobara dhoondein'; c.lookup = 'error'; c.lookupMessage = e.message; renderCard(c); }
+  try { const r = await api('scan', { code: c.code, mode: c.mode, source: 'phone', at: new Date().toISOString(), force: true }); todayDate = r.todayDate || todayDate; paintTotals(r.today); settle(c, r); renderHistory(); flash(c.status); feedback(c.status === 'saved' ? 'ok' : c.status === 'rejected' ? 'error' : 'warn'); }
+  catch (e) { btn.disabled = false; btn.textContent = c.status === 'rejected' ? '🔄 Dobara check karein' : '🔄 Dobara dhoondein'; c.lookup = 'error'; c.lookupMessage = e.message; renderCard(c); }
 }
 
 // ---------- scan flow: pehchan -> foran card -> batch mein server ----------
 /** quiet = camera (koi bhi anjaan QR chup chap chhor do). */
 function enqueue(raw, { quiet = false } = {}) {
   const code = normalizeCode(raw);
-  if (!code) { if (!quiet) { addCard({ code: String(raw).slice(0, 30), mode, status: 'invalid', message: 'Ye tracking code nahi lagta.' }); feedback('error'); } return; }
+  if (!code) { if (!quiet) { addCard({ code: String(raw).slice(0, 30), mode, status: 'invalid', message: 'Ye tracking code nahi lagta.' }); flash('invalid'); feedback('error'); } return; }
   const key = normKey(code), tag = mode + ':' + key;
   if (inflight.has(tag)) return;
   const k = known.get(tag);
-  if (k && k.status === 'ok') { addCard({ code, mode, status: 'duplicate', scan: k }); feedback('warn'); return; } // server ko poochne ki zaroorat nahi
+  if (k && k.status === 'ok') { addCard({ code, mode, status: 'duplicate', scan: k }); flash('duplicate'); feedback('warn'); return; } // server ko poochne ki zaroorat nahi
   const c = addCard({ code, mode, status: 'wait', scan: null }); inflight.add(tag); feedback('tick');
   pending.push({ c, code, mode, tag, at: new Date().toISOString() }); pump();
 }
@@ -142,13 +165,13 @@ async function pump() {
       try {
         const r = await api('apply', { scans: batch.map((b) => ({ code: b.code, mode: b.mode, source: 'phone', at: b.at })) });
         todayDate = r.todayDate || todayDate; paintTotals(r.today);
-        batch.forEach((b, i) => { const res = r.results?.[i] || { status: 'error' }; const st = settle(b.c, { ...res, warnings: r.warnings, lookupMessage: res.lookup === 'error' ? r.lookupMessage : '' }); if (st === 'invalid' || st === 'error') worst = 'error'; else if (st !== 'saved' && worst === 'ok') worst = 'warn'; inflight.delete(b.tag); });
+        batch.forEach((b, i) => { const res = r.results?.[i] || { status: 'error' }; const st = settle(b.c, { ...res, warnings: r.warnings, lookupMessage: res.lookup === 'error' ? r.lookupMessage : '' }); if (st === 'invalid' || st === 'error' || st === 'rejected') worst = 'error'; else if (st !== 'saved' && worst === 'ok') worst = 'warn'; inflight.delete(b.tag); });
       } catch (e) {
         batch.forEach((b) => inflight.delete(b.tag));
         if (e.kind === 'network') { queue.set([...queue.get(), ...batch.map((b) => ({ code: b.code, mode: b.mode, at: b.at }))]); batch.forEach((b) => { b.c.status = 'offline'; renderCard(b.c); }); paintQueue(); worst = 'warn'; }
         else { batch.forEach((b) => { b.c.status = 'error'; b.c.message = e.message; renderCard(b.c); }); worst = 'error'; }
       }
-      feedback(worst);
+      flash(batch.map((b) => b.c.status)); feedback(worst);
     }
   } finally { sending = false; if (pending.length) pump(); }
   renderHistory();
@@ -176,7 +199,7 @@ function renderHistory() {
   $('listMsg').textContent = rows.length ? `Aaj ${rows.length} scans. Server ki date Pakistan ki na ho to Apps Script ka time zone theek karein.` : 'Aaj abhi koi scan nahi.';
   fill($('history'), rows.map((s) => el('li', {},
     el('div', { class: 'h1' }, el('span', { class: 'code' }, s.code), el('span', { class: 'pill', style: `--c:${COLORS[s.mode]}` }, MODES[s.mode]), s.source === 'pc' ? '💻' : '📱', el('span', { class: 't' }, timeOf(s.at))),
-    s.order || s.lines.length ? el('div', { class: 'small' }, [s.order, s.orderDay ? dateOf(s.orderDay) : '', s.customer, s.city, s.total].filter(Boolean).join(' · ')) : null,
+    s.order || s.lines.length ? el('div', { class: 'small' }, [s.order, s.orderDay ? dateOf(s.orderDay) : '', s.customer, s.city, s.total, s.worker ? '👤 ' + s.worker : ''].filter(Boolean).join(' · ')) : null,
     s.lines.length ? el('div', { class: 'small muted' }, s.lines.map((l) => `${l.qty}× ${l.product}`).join(', ')) : productPicker(s, null) || el('div', { class: 'small muted' }, 'Order nahi mila'),
     el('div', {}, el('button', { class: 'btn ghost sm', onclick: async (e) => {
       const id = s.code + s.mode; if (delArm !== id) { delArm = id; e.target.textContent = 'Pakka hatayen?'; setTimeout(() => { if (delArm === id) { delArm = null; e.target.textContent = '✕ Hatayein'; } }, 4000); return; }
@@ -187,7 +210,7 @@ function renderHistory() {
 // ---------- camera ----------
 // Hum khud getUserMedia chalate hain (har step ka saaf message screen par). Frame mein JITNE barcode / QR hon sab ek saath parhe jate hain:
 // Android Chrome ka apna BarcodeDetector, warna page ke saath aane wala zxing (wasm) decoder; aakhri sahara html5-qrcode (ek ek code).
-export const VERSION = 'v5 · 5 Dec 2026';
+export const VERSION = 'v9 · 5 Dec 2026';
 const IN_APP = /(FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|Telegram|MicroMessenger|TikTok|GSA\/|; wv\))/i.test(navigator.userAgent || '');
 const setCam = (t, bad) => { const m = $('camMsg'); m.className = bad ? 'msg warn small' : 'muted small'; m.textContent = t; };
 export function cameraError(e) {
@@ -209,7 +232,7 @@ export async function getDetector() {
   if (typeof BarcodeDetector === 'function') { try { const sup = (await BarcodeDetector.getSupportedFormats?.()) || FORMATS, f = FORMATS.filter((x) => sup.includes(x)); if (f.length) { detector = { det: new BarcodeDetector({ formats: f }), kind: 'native' }; return detector; } } catch { /* wasm try karein */ } }
   if (typeof BarcodeDetectionAPI !== 'undefined') {
     try {
-      BarcodeDetectionAPI.setZXingModuleOverrides({ locateFile: (path, prefix) => (/\.wasm$/.test(path) ? 'lib/zxing_reader.wasm?v=5' : prefix + path) });
+      BarcodeDetectionAPI.setZXingModuleOverrides({ locateFile: (path, prefix) => (/\.wasm$/.test(path) ? 'lib/zxing_reader.wasm?v=8' : prefix + path) });
       const det = new BarcodeDetectionAPI.BarcodeDetector({ formats: FORMATS }), c = document.createElement('canvas'); c.width = c.height = 32;
       await det.detect(c); // wasm abhi load ho jaye
       detector = { det, kind: 'wasm' };
@@ -262,14 +285,30 @@ async function toggleCamera() {
       } catch { /* frame mein kuch nahi */ }
       timer = setTimeout(tick, d?.kind === 'native' ? 90 : d ? 40 : 600);
     };
-    camera = { stop: async () => { alive = false; clearTimeout(timer); stream.getTracks().forEach((t) => t.stop()); fill($('reader')); }, get frames() { return frames; } };
+    camera = { track, torch: false, stop: async () => { alive = false; clearTimeout(timer); stream.getTracks().forEach((t) => t.stop()); fill($('reader')); }, get frames() { return frames; } };
+    paintTorch();
     $('camBtn').textContent = '■ Camera band karein';
     setCam('3/3 Scanner chal raha hai — ek saath kai barcode / QR screen par rakhein, sab khud scan honge.' + (d ? '' : ' (Is browser me scan thora slow hai: ek ek code, seedha aur roshan rakhein.)'));
     tick();
   } catch (e) { try { stream?.getTracks().forEach((t) => t.stop()); } catch { /* khali */ } camera = null; fill($('reader')); setCam(cameraError(e), true); }
   finally { $('camBtn').disabled = false; }
 }
-async function stopCamera() { try { await camera?.stop(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; setCam(''); }
+async function stopCamera() { try { await camera?.stop(); } catch { /* pehle hi band */ } camera = null; $('camBtn').textContent = '📷 Camera shuru karein'; setCam(''); paintTorch(); }
+// ---------- flash light (torch) ----------
+const torchSupported = (t) => { try { return !!t?.getCapabilities?.().torch; } catch { return false; } };
+function paintTorch() {
+  const b = $('torchBtn'); if (!b) return;
+  b.hidden = !camera; b.classList.toggle('on', !!camera?.torch);
+  b.textContent = camera?.torch ? '🔦 Light band' : '🔦 Light on';
+}
+async function toggleTorch() {
+  if (!camera?.track) return;
+  if (!torchSupported(camera.track)) { setCam('Is phone / browser me camera ki flash light yahan se on nahi hoti (Android Chrome me chalti hai). Kamre ki roshni barha dein.', true); return; }
+  const want = !camera.torch;
+  try { await camera.track.applyConstraints({ advanced: [{ torch: want }] }); camera.torch = want; }
+  catch { setCam('Flash light on nahi ho saki. Camera band karke dobara shuru karein.', true); }
+  paintTorch();
+}
 /** Backup: live camera na chale to phone ka camera app. Photo mein bhi sab codes. */
 async function scanPhoto(file) {
   if (!file) return; setCam('Photo parh raha hun…');
@@ -303,7 +342,7 @@ export function init() {
   $('gear').onclick = () => showSetup($('setup').hidden);
   $('cfgSave').onclick = saveSetup; $('cfgClear').onclick = () => { cfg.clear(); queue.set([]); stopCamera(); showSetup(true); $('cfgMsg').textContent = 'Is phone se hata diya.'; };
   $('mHand').onclick = () => { mode = 'hand'; paintMode(); }; $('mReturn').onclick = () => { mode = 'return'; paintMode(); };
-  $('camBtn').onclick = toggleCamera; $('refresh').onclick = loadList; $('photoBtn').onclick = () => $('photoIn').click(); $('photoIn').onchange = (e) => scanPhoto(e.target.files?.[0]);
+  $('camBtn').onclick = toggleCamera; $('torchBtn').onclick = toggleTorch; $('refresh').onclick = loadList; $('photoBtn').onclick = () => $('photoIn').click(); $('photoIn').onchange = (e) => scanPhoto(e.target.files?.[0]);
   $('ver').textContent = VERSION;
   if (IN_APP) $('camMsg').textContent = 'Ye kisi app (WhatsApp wagera) ka andar wala browser lagta hai, camera yahan band ho sakta hai. Behtar: ⋮ menu → "Open in Chrome".';
   const go = () => { const v = $('manual').value; $('manual').value = ''; if (v.trim()) handle(v); };

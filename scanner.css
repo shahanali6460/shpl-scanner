@@ -27,3 +27,11 @@ input, select { width: 100%; font: inherit; padding: 12px; border-radius: 10px; 
 .result .assign { display: flex; gap: 6px; margin-top: 10px; } .result .assign select { flex: 1; min-width: 0; padding: 8px; } .result .assign input { width: 60px; padding: 8px; }
 .strong { font-weight: 700; }
 .scan-video { max-height: 36vh; object-fit: cover; }
+/* v9: scan ke baad rang (green = save, red = fail, peela = order nahi mila / queue) + flash light button */
+.reader { border: 4px solid transparent; transition: border-color .15s; } .reader.good { border-color: var(--green); } .reader.bad { border-color: var(--red); } .reader.mid { border-color: var(--amber); }
+.scan-flash { position: fixed; inset: 0; z-index: 50; pointer-events: none; opacity: 0; transition: opacity .35s; }
+.scan-flash.good, .scan-flash.bad, .scan-flash.mid { opacity: 1; transition: opacity .05s; }
+.scan-flash.good { box-shadow: inset 0 0 0 12px var(--green); background: rgba(10,172,35,.22); }
+.scan-flash.bad { box-shadow: inset 0 0 0 12px var(--red); background: rgba(220,60,61,.28); }
+.scan-flash.mid { box-shadow: inset 0 0 0 12px var(--amber); background: rgba(242,166,0,.18); }
+.btn.torch { white-space: nowrap; } .btn.torch.on { background: var(--amber); border-color: transparent; color: #111; }

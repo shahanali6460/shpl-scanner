@@ -9,7 +9,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-128.png">
   <title>P&amp;L Hub Scanner</title>
-  <link rel="stylesheet" href="scanner.css?v=5">
+  <link rel="stylesheet" href="scanner.css?v=9">
 </head>
 <body>
   <header class="top">
@@ -33,13 +33,14 @@
     <section id="scanUi" hidden>
       <div class="modes" role="group" aria-label="Scan type">
         <button id="mHand" class="mode hand on">🚚 Hand Deliver<small>Rider ko diya → Stock Out</small></button>
-        <button id="mReturn" class="mode ret">↩ 2nd Return<small>Wapas aaya → Return In</small></button>
+        <button id="mReturn" class="mode ret">↩ Return<small>Wapas aaya → Return In</small></button>
       </div>
 
       <div class="card">
         <div id="reader" class="reader"></div>
         <div class="row">
           <button id="camBtn" class="btn primary wide">📷 Camera shuru karein</button>
+          <button id="torchBtn" class="btn torch" type="button" hidden>🔦 Light on</button>
         </div>
         <div class="row"><button id="photoBtn" class="btn wide">📸 Backup: photo kheench kar scan</button><input id="photoIn" type="file" accept="image/*" capture="environment" hidden></div>
         <p id="camMsg" class="msg warn small"></p>
@@ -61,8 +62,10 @@
     </section>
   </main>
 
-  <script src="lib/barcode-detector-ponyfill.js?v=5"></script>
-  <script src="lib/html5-qrcode.min.js?v=5"></script>
-  <script type="module" src="scanner.js?v=5"></script>
+  <div id="scanFlash" class="scan-flash" aria-hidden="true"></div>
+
+  <script src="lib/barcode-detector-ponyfill.js?v=8"></script>
+  <script src="lib/html5-qrcode.min.js?v=8"></script>
+  <script type="module" src="scanner.js?v=9"></script>
 </body>
 </html>
