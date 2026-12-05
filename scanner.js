@@ -40,22 +40,26 @@ function feedback(kind) {
     for (const [f, ms] of { tick: [[1200, 35]], ok: [[880, 90]], warn: [[600, 110], [600, 110]], error: [[220, 350]] }[kind] || []) { const o = audio.createOscillator(), g = audio.createGain(); o.frequency.value = f; g.gain.value = 0.15; o.connect(g); g.connect(audio.destination); o.start(t); o.stop(t + ms / 1000); t += ms / 1000 + 0.06; }
   } catch { /* audio nahi */ }
 }
-/** Scan ka nateeja screen par rang se: green = save ho gaya, red = nahi hua (duplicate / error / ghalat code), peela = order nahi mila ya queue. */
+/** Scan ka nateeja sirf scanner (camera) ke border par: green = save, red = duplicate / error, yellow = order nahi mila. */
 let flashTimer = null;
-const RED = new Set(['duplicate', 'error', 'invalid', 'rejected']);
+const RED = new Set(['duplicate', 'error', 'invalid']), YELLOW = new Set(['unmatched', 'offline', 'notfound']);
 function flash(statuses) {
   const list = [].concat(statuses).filter((x) => x && x !== 'wait'); if (!list.length) return;
-  const kind = list.some((x) => RED.has(x)) ? 'bad' : list.every((x) => x === 'saved') ? 'good' : 'mid';
-  const f = $('scanFlash'), r = $('reader'); if (!f) return;
-  f.className = 'scan-flash ' + kind; r?.classList.remove('good', 'bad', 'mid'); r?.classList.add(kind);
-  clearTimeout(flashTimer); flashTimer = setTimeout(() => { f.className = 'scan-flash'; r?.classList.remove('good', 'bad', 'mid'); }, 1400);
+  const kind = list.some((x) => RED.has(x)) ? 'bad' : list.some((x) => YELLOW.has(x)) ? 'mid' : 'good';
+  const r = $('reader'); if (!r) return;
+  r.classList.remove('good', 'bad', 'mid'); r.classList.add(kind);
+  clearTimeout(flashTimer); flashTimer = setTimeout(() => r.classList.remove('good', 'bad', 'mid'), 1600);
 }
+/** Return "hamara nahi" (Shopify me order nahi mila) = yellow; Shopify check na ho saka = red. */
+const flashKey = (c) => (c.status === 'rejected' ? (c.reason === 'not_ours' ? 'notfound' : 'error') : c.status);
 
 // ---------- bridge ----------
 let apiChain = Promise.resolve();
 const isBusy = (j) => j && (j.error === 'busy' || /lock timeout|another process/i.test(String(j.message || '')));
 /** Saari requests ek ke baad ek (phone khud server par bheed nahi lagata); server "masroof" kahe to chupke se dobara koshish. */
+const DIRECT = { remove: 1, assign: 1 }; // hatana / product chunna scans ki line ke peeche intezar nahi karte (server ka lock phir bhi sheet ko mehfooz rakhta hai)
 export function api(action, body = {}) {
+  if (DIRECT[action]) return apiOnce(action, body);
   const run = () => apiOnce(action, body), p = apiChain.then(run, run);
   apiChain = p.catch(() => {}); return p;
 }
@@ -77,6 +81,7 @@ async function apiOnce(action, body) {
 const normKey = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
 let mode = 'hand', products = [], todayDate = '', camera = null, delArm = null, sending = false, listTimer = null;
 const known = new Map();      // "mode:KEY" -> ledger row (pehle scan ho chuke parcels; server se + is session ke) — foran duplicate dikhane ke liye
+const removing = new Set();  // "mode:KEY" jo hataye ja rahe hain (list dobara na dikhaye)
 const inflight = new Set();   // "mode:KEY" jo bheje ja rahe hain
 const seenAt = new Map();     // KEY -> camera ne aakhri baar kab dekha (jab tak barcode screen par hai dobara nahi gina jata)
 let pending = [], cards = [];
@@ -120,7 +125,11 @@ function renderCard(c) {
     st === 'rejected' ? el('p', { class: 'muted' }, c.reason === 'not_ours' ? 'Shopify me is tracking ka koi order nahi mila, is liye ye parcel Return me nahi likha gaya.' : c.reason === 'shopify_off' ? 'Script me Shopify ka token nahi laga, is liye parcel check nahi ho sakta. (Guide ka "Shopify token" step karein.)' : 'Shopify ne jawab nahi diya' + (c.lookupMessage ? ' (' + c.lookupMessage + ')' : '') + '. Thori der baad dobara scan karein.') : null,
     st === 'rejected' ? el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: (e) => retry(c, e.target) }, '🔄 Dobara check karein')) : null,
     st === 'unmatched' ? el('p', { class: 'muted' }, (LOOKUP_NOTE[c.lookup] || '') + (c.lookup === 'error' && c.lookupMessage ? ' ' + c.lookupMessage : '')) : null,
-    s && (s.order || s.customer || s.city || s.total || s.worker) ? el('dl', {}, s.worker ? [el('dt', {}, 'Dispatch worker'), el('dd', {}, s.worker)] : null, s.order ? [el('dt', {}, 'Order'), el('dd', {}, s.order + (s.orderDay ? ` · ${dateOf(s.orderDay)}` : ''))] : null, s.customer ? [el('dt', {}, 'Customer'), el('dd', {}, s.customer)] : null, s.city ? [el('dt', {}, 'City'), el('dd', {}, s.city)] : null, s.total ? [el('dt', {}, 'Amount'), el('dd', {}, money(s.total))] : null) : null,
+    s && (s.order || s.customer || s.city || s.total || s.worker) ? el('dl', {}, el('dt', {}, 'Dispatch worker'), el('dd', {}, s.worker || '— (dispatch tag nahi mila)'), s.order ? [el('dt', {}, 'Order'), el('dd', {}, s.order)] : null,
+      s.order ? [el('dt', {}, 'Order date'), el('dd', {}, dateOf(s.orderDay) || '—')] : null,
+      s.order && c.mode !== 'return' ? [el('dt', {}, 'Dispatch date'), el('dd', {}, dateOf(s.dispatchDay) || '—')] : null,
+      s.order && c.mode === 'return' ? [el('dt', {}, 'Deliver date'), el('dd', {}, dateOf(s.handDay || s.dispatchDay) || '—')] : null,
+      s.order && c.mode === 'return' ? [el('dt', {}, 'Return date'), el('dd', {}, dateOf(s.day) || '—')] : null, s.customer ? [el('dt', {}, 'Customer'), el('dd', {}, s.customer)] : null, s.city ? [el('dt', {}, 'City'), el('dd', {}, s.city)] : null, s.total ? [el('dt', {}, 'Amount'), el('dd', {}, money(s.total))] : null) : null,
     s ? lineEls(c, s) : null,
     s ? el('p', { class: 'muted small' }, `Scan: ${when(s)}`) : null,
     st === 'unmatched' ? el('div', { class: 'row' }, el('button', { class: 'btn sm', onclick: (e) => retry(c, e.target) }, '🔄 Dobara dhoondein')) : null,
@@ -139,7 +148,7 @@ function settle(c, r) { // r = { status, scan, lookup, lookupMessage }
 }
 async function retry(c, btn) {
   btn.disabled = true; btn.textContent = 'Dhoond raha hun…';
-  try { const r = await api('scan', { code: c.code, mode: c.mode, source: 'phone', at: new Date().toISOString(), force: true }); todayDate = r.todayDate || todayDate; paintTotals(r.today); settle(c, r); renderHistory(); flash(c.status); feedback(c.status === 'saved' ? 'ok' : c.status === 'rejected' ? 'error' : 'warn'); }
+  try { const r = await api('scan', { code: c.code, mode: c.mode, source: 'phone', at: new Date().toISOString(), force: true }); todayDate = r.todayDate || todayDate; paintTotals(r.today); settle(c, r); renderHistory(); flash(flashKey(c)); feedback(c.status === 'saved' ? 'ok' : c.status === 'rejected' ? 'error' : 'warn'); }
   catch (e) { btn.disabled = false; btn.textContent = c.status === 'rejected' ? '🔄 Dobara check karein' : '🔄 Dobara dhoondein'; c.lookup = 'error'; c.lookupMessage = e.message; renderCard(c); }
 }
 
@@ -171,7 +180,7 @@ async function pump() {
         if (e.kind === 'network') { queue.set([...queue.get(), ...batch.map((b) => ({ code: b.code, mode: b.mode, at: b.at }))]); batch.forEach((b) => { b.c.status = 'offline'; renderCard(b.c); }); paintQueue(); worst = 'warn'; }
         else { batch.forEach((b) => { b.c.status = 'error'; b.c.message = e.message; renderCard(b.c); }); worst = 'error'; }
       }
-      flash(batch.map((b) => b.c.status)); feedback(worst);
+      flash(batch.map((b) => flashKey(b.c))); feedback(worst);
     }
   } finally { sending = false; if (pending.length) pump(); }
   renderHistory();
@@ -190,7 +199,7 @@ async function flushQueue() {
 async function loadList() {
   try {
     const r = await api('list', { day: 'all', limit: 500 }); products = r.products || []; todayDate = r.today || todayDate;
-    known.clear(); for (const s of r.scans) known.set(s.mode + ':' + (s.key || normKey(s.code)), s);
+    known.clear(); for (const s of r.scans) { const t = s.mode + ':' + (s.key || normKey(s.code)); if (!removing.has(t)) known.set(t, s); }
     paintTotals(r.todayTotals || r.totals); renderHistory();
   } catch (e) { $('listMsg').textContent = e.message; }
 }
@@ -203,14 +212,15 @@ function renderHistory() {
     s.lines.length ? el('div', { class: 'small muted' }, s.lines.map((l) => `${l.qty}× ${l.product}`).join(', ')) : productPicker(s, null) || el('div', { class: 'small muted' }, 'Order nahi mila'),
     el('div', {}, el('button', { class: 'btn ghost sm', onclick: async (e) => {
       const id = s.code + s.mode; if (delArm !== id) { delArm = id; e.target.textContent = 'Pakka hatayen?'; setTimeout(() => { if (delArm === id) { delArm = null; e.target.textContent = '✕ Hatayein'; } }, 4000); return; }
-      try { const d = await api('remove', { items: [{ key: s.key, mode: s.mode }] }); delArm = null; known.delete(s.mode + ':' + s.key); paintTotals(d.today); renderHistory(); } catch (err) { $('listMsg').textContent = err.message; }
+      delArm = null; const tag = s.mode + ':' + s.key; removing.add(tag); known.delete(tag); renderHistory(); $('listMsg').textContent = `${s.code} hat raha hai…`; // foran list se hata do, server peeche
+      try { const d = await api('remove', { items: [{ key: s.key, mode: s.mode }] }); paintTotals(d.today); $('listMsg').textContent = `✓ ${s.code} hata diya.`; } catch (err) { known.set(tag, s); renderHistory(); $('listMsg').textContent = `${s.code} nahi hata: ${err.message}`; } finally { removing.delete(tag); }
     } }, '✕ Hatayein')))));
 }
 
 // ---------- camera ----------
 // Hum khud getUserMedia chalate hain (har step ka saaf message screen par). Frame mein JITNE barcode / QR hon sab ek saath parhe jate hain:
 // Android Chrome ka apna BarcodeDetector, warna page ke saath aane wala zxing (wasm) decoder; aakhri sahara html5-qrcode (ek ek code).
-export const VERSION = 'v9 · 5 Dec 2026';
+export const VERSION = 'v11 · 6 Dec 2026';
 const IN_APP = /(FBAN|FBAV|FB_IAB|Instagram|WhatsApp|Line\/|Snapchat|Telegram|MicroMessenger|TikTok|GSA\/|; wv\))/i.test(navigator.userAgent || '');
 const setCam = (t, bad) => { const m = $('camMsg'); m.className = bad ? 'msg warn small' : 'muted small'; m.textContent = t; };
 export function cameraError(e) {
